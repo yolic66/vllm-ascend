@@ -1465,7 +1465,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor> mla_prolo
         kv_cache_quant_mode == 1;
 
     at::ScalarType query_dtype = rope_sin.scalar_type();
-    if (weight_quant_mode == 3 && kv_cache_quant_mode == 1) {
+    if ((weight_quant_mode == 3 || weight_quant_mode == 4) && kv_cache_quant_mode == 1) {
         query_dtype = at::kFloat8_e4m3fn;
     } else if (weight_quant_mode == 2 && kv_cache_quant_mode == 1) {
         query_dtype = at::kChar;
