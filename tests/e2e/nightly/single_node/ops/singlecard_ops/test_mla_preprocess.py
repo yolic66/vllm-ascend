@@ -223,8 +223,9 @@ def test_mla_preprocess_supported_modes(cache_mode: str, quant_mode: str, dtype:
     ["krope_ctkv", "int8_nzcache"],
     ids=["cachemode1", "cachemode2"],
 )
+@pytest.mark.parametrize("stride_factor", [2, 3, 4], ids=["stride2", "stride3", "stride4"])
 @torch.inference_mode()
-def test_mla_preprocess_qm1_noncontiguous_cache(cache_mode: str):
+def test_mla_preprocess_qm1_noncontiguous_cache(cache_mode: str, stride_factor: int):
     """Compare contiguous and dim0-strided caches for cacheMode 1/2 + quantMode 1."""
     torch.manual_seed(0)
     token_num = 200
@@ -232,7 +233,6 @@ def test_mla_preprocess_qm1_noncontiguous_cache(cache_mode: str):
     hidden_size = 7168
     block_num = 2
     block_size = 128
-    stride_factor = 2
     dtype = torch.bfloat16
     quantized_cache = cache_mode == "int8_nzcache"
 
