@@ -13,6 +13,7 @@
 
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <math.h>
 #include <stdexcept>
 #include "acl/acl.h"
@@ -661,45 +662,35 @@ inline int get_op_mode(const MapType &mode_map, c10::optional<c10::string_view> 
     return it->second;
 }
 
-// Contiguous layout default for dim0: product(shape[1:]).
-inline uint64_t GetDefaultStride0FromSizes(at::IntArrayRef sizes)
-{
-    uint64_t stride = 1;
-    for (size_t dim = 1; dim < sizes.size(); ++dim) {
-        stride *= static_cast<uint64_t>(sizes[dim]);
-    }
-    return stride;
-}
-
 // Only dim0 may be non-contiguous; dims 1..N-1 must match contiguous strides.
-inline void ValidateCacheNonFirstAxisContiguous(const at::Tensor &cache, const char *tensorName)
+inline uint64_t GetValidatedCacheStride0(const at::Tensor &cache, const char *tensorName)
 {
-    if (cache.dim() <= 1) {
-        return;
-    }
+    TORCH_CHECK(cache.dim() > 0, tensorName, " must not be a scalar tensor");
     auto sizes = cache.sizes();
     auto strides = cache.strides();
-    int64_t expectedStride = 1;
+    uint64_t expectedStride = 1;
     for (int64_t i = static_cast<int64_t>(sizes.size()) - 1; i >= 1; --i) {
         // A size-1 axis is never traversed, so PyTorch is free to report any
         // stride for it (unsqueeze, slicing, ...).
-        if (sizes[i] == 1) {
-            continue;
+        if (sizes[i] != 1) {
+            TORCH_CHECK(strides[i] >= 0 && static_cast<uint64_t>(strides[i]) == expectedStride,
+                        tensorName, " dim", i, " is non-contiguous: actual stride=", strides[i],
+                        ", expected contiguous stride=", expectedStride,
+                        ". Only the first axis (dim0/blockNum) may be non-contiguous.");
         }
-        TORCH_CHECK(strides[i] == expectedStride,
-                    tensorName, " dim", i, " is non-contiguous: actual stride=", strides[i],
-                    ", expected contiguous stride=", expectedStride,
-                    ". Only the first axis (dim0/blockNum) may be non-contiguous.");
-        expectedStride *= sizes[i];
+        const int64_t dimSize = sizes[i];
+        TORCH_CHECK(dimSize >= 0, tensorName, " dim", i, " must not be negative, got ", dimSize);
+        TORCH_CHECK(dimSize == 0 ||
+                        expectedStride <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) /
+                                              static_cast<uint64_t>(dimSize),
+                    tensorName, " shape cannot be represented by an int64 stride");
+        expectedStride *= static_cast<uint64_t>(dimSize);
     }
-}
 
-inline uint64_t GetTensorStride0(const at::Tensor &cache)
-{
-    if (cache.dim() < 1) {
-        return GetDefaultStride0FromSizes(cache.sizes());
-    }
-    return static_cast<uint64_t>(cache.stride(0));
+    const int64_t stride0 = cache.stride(0);
+    TORCH_CHECK(stride0 >= 0 && static_cast<uint64_t>(stride0) >= expectedStride,
+                tensorName, " dim0 stride must be at least ", expectedStride, ", got ", stride0);
+    return static_cast<uint64_t>(stride0);
 }
 
 // The NZ cache modes accept two equivalent spellings of the same bytes:
@@ -775,8 +766,8 @@ std::tuple<at::Tensor, at::Tensor, uint32_t> mla_preprocess_tiling(
     uint32_t qLoraRank = gamma1.sizes()[0];
     uint32_t qkRopeHeadDim = GetRopeHeadDim(kv_cache_rope, static_cast<int32_t>(cacheMode));
 
-    ValidateCacheNonFirstAxisContiguous(kv_cache, "kv_cache");
-    ValidateCacheNonFirstAxisContiguous(kv_cache_rope, "kv_cache_rope");
+    const uint64_t kvCacheStride0 = GetValidatedCacheStride0(kv_cache, "kv_cache");
+    const uint64_t kvCacheRopeStride0 = GetValidatedCacheStride0(kv_cache_rope, "kv_cache_rope");
 
     OpParam opParam;
     opParam.hiddenStateDim = hiddenStateDim;
@@ -795,8 +786,8 @@ std::tuple<at::Tensor, at::Tensor, uint32_t> mla_preprocess_tiling(
     opParam.qkRopeHeadDim = qkRopeHeadDim;
     opParam.kvLoraRank = kvLoraRank;
     opParam.kvCacheBlockSize = GetKvCacheBlockSize(kv_cache, static_cast<int32_t>(cacheMode));
-    opParam.kvCacheStride0 = GetTensorStride0(kv_cache);
-    opParam.kvCacheRopeStride0 = GetTensorStride0(kv_cache_rope);
+    opParam.kvCacheStride0 = kvCacheStride0;
+    opParam.kvCacheRopeStride0 = kvCacheRopeStride0;
     if (wdqkv.options().dtype() == at::kBFloat16 || wdqkv.options().dtype() == at::kHalf) {
         opParam.isWeightQuantized = 0;
     } else {
